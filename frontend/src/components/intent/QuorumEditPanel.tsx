@@ -14,8 +14,14 @@ import { Badge } from '@/components/ui/badge';
 import { Button } from '@/components/ui/button';
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card';
 import { cn } from '@/lib/utils';
+import { findArtifactByReference } from '@/contexts/artifactContent';
 import { useIntent, useVisibleOutputPanes } from '@/contexts/IntentContext';
-import { intentsService, type QuorumEdit, type QuorumEditPlanItem } from '@/services/intents';
+import {
+  intentsService,
+  type IntentArtifact,
+  type QuorumEdit,
+  type QuorumEditPlanItem,
+} from '@/services/intents';
 
 // Quorum-supported artifact edit sessions: the plan-approval surface and the
 // live progress pane. Fed entirely from the detail DTO (`quorumEdits`) — the
@@ -100,11 +106,16 @@ export function QuorumEditPanel() {
 }
 
 function QuorumEditSession({ edit }: { edit: QuorumEdit }) {
+  const { detail } = useIntent();
   const badge = stateBadge(edit.state);
+  // `artifactId` is the artifact's logical key (or a plain id on old records).
+  const target = findArtifactByReference(detail?.artifacts ?? [], edit.artifactId);
   return (
     <div className="rounded-md border p-3">
       <div className="flex flex-wrap items-center gap-2">
-        <span className="text-sm font-medium">{edit.artifactTitle || edit.artifactId}</span>
+        <span className="text-sm font-medium">
+          {edit.artifactTitle || target?.title || target?.id || edit.artifactId}
+        </span>
         <Badge variant="outline" className={cn('px-1.5 py-0 text-[10px]', badge.className)}>
           {badge.label}
         </Badge>
@@ -192,7 +203,8 @@ function QuorumEditApproval({ edit }: { edit: QuorumEdit }) {
   const { readOnly: spaceReadOnly } = useSpacePermissions();
   const canDecide = (id: string) => {
     if (enforceStageRoles === false) return true;
-    const artifact = detail?.artifacts.find((a) => a.id === id);
+    // Plan and edit `artifactId`s are logical keys (plain ids on old records).
+    const artifact = findArtifactByReference(detail?.artifacts ?? [], id);
     return !!artifact && stageAccess(artifact.createdByStageInstanceId)?.decide;
   };
   const readOnly = spaceReadOnly || !canDecide(edit.artifactId);
@@ -250,6 +262,7 @@ function QuorumEditApproval({ edit }: { edit: QuorumEdit }) {
             <PlanItemRow
               key={item.artifactId}
               item={item}
+              artifact={findArtifactByReference(detail?.artifacts ?? [], item.artifactId)}
               included={!excluded.has(item.artifactId)}
               onToggle={() => toggle(item.artifactId)}
               onPreview={() => openArtifactPreview(item.artifactId)}
@@ -300,21 +313,23 @@ function QuorumEditApproval({ edit }: { edit: QuorumEdit }) {
 
 function PlanItemRow({
   item,
+  artifact,
   included,
   onToggle,
   onPreview,
 }: {
   item: QuorumEditPlanItem;
+  artifact: IntentArtifact | null;
   included: boolean;
   onToggle: () => void;
   onPreview: () => void;
 }) {
   const isUpdate = item.action === 'update';
-  const displayName = item.title || item.artifactId;
-  const accessibleName =
-    item.title && item.title !== item.artifactId
-      ? `${item.title} (${item.artifactId})`
-      : item.artifactId;
+  // Show the document id, not the raw logical key the plan addresses it by.
+  const reference = artifact?.id ?? item.artifactId;
+  const title = item.title || artifact?.title;
+  const displayName = title || reference;
+  const accessibleName = title && title !== reference ? `${title} (${reference})` : reference;
 
   return (
     <div
@@ -361,12 +376,12 @@ function PlanItemRow({
               </Badge>
             )}
           </span>
-          {item.title && item.title !== item.artifactId && (
+          {title && title !== reference && (
             <span
               className="mt-0.5 block break-all font-mono text-[10px] text-muted-foreground/70"
-              title={item.artifactId}
+              title={reference}
             >
-              {item.artifactId}
+              {reference}
             </span>
           )}
           {item.rationale && (

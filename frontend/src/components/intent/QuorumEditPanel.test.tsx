@@ -14,14 +14,17 @@ let detail: IntentDetail;
 vi.mock('@/contexts/IntentContext', () => ({
   useIntent: () => ({
     stageAccess: (id: string | null) => ({ decide: id === 'si-1' }),
+    enforceStageRoles: true,
     detail: {
       ...detail,
-      artifacts: [
-        'target.md',
-        ...(detail.quorumEdits ?? []).flatMap(
-          (edit) => edit.plan?.items.map((item) => item.artifactId) ?? [],
-        ),
-      ].map((id) => ({ id, createdByStageInstanceId: 'si-1' })),
+      artifacts:
+        detail.artifacts ??
+        [
+          'target.md',
+          ...(detail.quorumEdits ?? []).flatMap(
+            (edit) => edit.plan?.items.map((item) => item.artifactId) ?? [],
+          ),
+        ].map((id) => ({ id, createdByStageInstanceId: 'si-1' })),
     },
     projectId: 'project-1',
     intentId: 'intent-1',
@@ -167,5 +170,54 @@ describe('QuorumEditPanel large artifact plans', () => {
     expect(preview).toHaveFocus();
     expect(screen.getByText(path)).toBeVisible();
     expect(checkbox).not.toBeChecked();
+  });
+
+  it('lets only a stage decider act on an edit addressed by logical keys', async () => {
+    const user = userEvent.setup();
+    // Keys as the backend builds them (artifactLogicalKey): the edit and plan
+    // items address artifacts by these, never by the head id.
+    const specKey = JSON.stringify(['intent-1', '', '', 'si-1', 'spec']);
+    const designKey = JSON.stringify(['intent-1', '', '', 'si-1', 'design']);
+    const artifacts = (stage: string) =>
+      [
+        { id: 'spec', contentKey: specKey, title: 'Product spec' },
+        { id: 'design', contentKey: designKey, title: 'System design' },
+      ].map((a) => ({ ...a, createdByStageInstanceId: stage }));
+    const edit = {
+      ...awaitingApprovalEdit([
+        { ...planItem(0), artifactId: designKey, title: '', action: 'update' },
+      ]),
+      artifactId: specKey,
+      artifactTitle: null,
+    } as unknown as QuorumEdit;
+    detail = { quorumEdits: [edit], artifacts: artifacts('si-1') } as unknown as IntentDetail;
+    const view = render(<QuorumEditPanel />);
+
+    expect(screen.getByText('Product spec')).toBeVisible();
+    expect(screen.queryByText(designKey)).not.toBeInTheDocument();
+    const checkbox = screen.getByRole('checkbox', {
+      name: 'Include artifact System design (design)',
+    });
+    const approve = screen.getByRole('button', { name: 'Approve & apply' });
+    expect(approve).toBeEnabled();
+    expect(screen.getByRole('button', { name: 'Reject' })).toBeEnabled();
+
+    await user.click(checkbox);
+    expect(checkbox).not.toBeChecked();
+    await user.click(checkbox);
+    expect(checkbox).toBeChecked();
+    await user.click(approve);
+    expect(mocks.decideQuorumEdit).toHaveBeenCalledWith('project-1', 'intent-1', 'qedit-1', {
+      decision: 'approve',
+      approvedArtifactIds: [designKey],
+    });
+
+    // A member without decide rights on the artifact's stage stays read-only.
+    detail = { quorumEdits: [edit], artifacts: artifacts('si-2') } as unknown as IntentDetail;
+    view.rerender(<QuorumEditPanel />);
+    expect(screen.getByRole('button', { name: 'Approve & apply' })).toBeDisabled();
+    expect(screen.getByRole('button', { name: 'Reject' })).toBeDisabled();
+    await user.click(checkbox);
+    expect(checkbox).toBeChecked();
   });
 });
